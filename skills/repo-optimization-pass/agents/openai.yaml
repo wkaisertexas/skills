@@ -1,0 +1,4 @@
+interface:
+  display_name: "Repo Optimization Pass"
+  short_description: "Audit and standardize code repositories"
+  default_prompt: "Use $repo-optimization-pass to audit this repository and apply low-risk standardization fixes."
