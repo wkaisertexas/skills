@@ -47,7 +47,18 @@ Use this skill to make a repository easier to own before attempting larger archi
 
 ## Reference Use
 
-Read [references/cleanup-checklist.md](references/cleanup-checklist.md) after identifying the repo's stack. Use only the sections that match the codebase you are working in.
+Use progressive disclosure. After identifying the repo's stack, load only the reference files that match the technologies you actually found:
+
+- Read [references/cross-repo.md](references/cross-repo.md) for repo-wide hygiene and naming cleanup.
+- Read [references/linters-and-formatters.md](references/linters-and-formatters.md) when the repo already has formatter or linter signals, or when you need to suggest adopting one.
+- Read [references/python.md](references/python.md) only for Python repos or Python subtrees.
+- Read [references/cpp.md](references/cpp.md) only for C or C++ repos.
+- Read [references/ros.md](references/ros.md) only for ROS packages or `rclcpp` code.
+- Read [references/bash.md](references/bash.md) only for shell-script cleanup.
+- Read [references/docker.md](references/docker.md) only when the repo contains Dockerfiles or container build workflows.
+- Read [references/markdown-and-docs.md](references/markdown-and-docs.md) only when documentation cleanup is in scope.
+
+Do not load every reference file by default. Keep the skill body lean and pull in only the files that are relevant to the current repository.
 
 ## Output Shape
 
