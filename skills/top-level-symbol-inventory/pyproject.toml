@@ -1,0 +1,27 @@
+[project]
+name = "top-level-symbol-inventory"
+version = "0.1.0"
+description = "List top-level symbols across multiple languages using tree-sitter."
+readme = "SKILL.md"
+requires-python = ">=3.12"
+dependencies = [
+  "tree-sitter>=0.25.0",
+  "tree-sitter-bash>=0.25.0",
+  "tree-sitter-c>=0.24.1",
+  "tree-sitter-cpp>=0.23.4",
+  "tree-sitter-go>=0.25.0",
+  "tree-sitter-javascript>=0.25.0",
+  "tree-sitter-python>=0.25.0",
+  "tree-sitter-rust>=0.24.0",
+  "tree-sitter-typescript>=0.23.2",
+]
+
+[project.scripts]
+top-level-symbols = "top_level_symbol_inventory.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv]
+package = true

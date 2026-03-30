@@ -1,0 +1,4 @@
+interface:
+  display_name: "Top-Level Symbol Inventory"
+  short_description: "List top-level helpers across languages"
+  default_prompt: "Use $top-level-symbol-inventory to scan this repo for duplicate top-level helpers and cleanup candidates."
