@@ -24,6 +24,7 @@ cd skills/top-level-symbol-inventory
 uv run scripts/top_level_symbols.py "~/code/project/**/*.{py,ts,tsx,js}"
 uv run top-level-symbols "**/*.py" --kinds function,variable
 uv run top-level-symbols "src/**/*.{go,rs}" --ignore-dir vendor
+uv run ty check
 ```
 
 The script:
@@ -31,7 +32,8 @@ The script:
 - resolves `~` and environment variables in globs before matching
 - installs project dependencies through `uv`
 - groups matches by file with purple headings
-- prints `line:name` entries for top-level symbols only
+- prints `line:name` entries for top-level symbols and appends `:: type-or-signature` when reliable type info is available
+- skips files ignored by the Git repo that contains each matched path
 - skips common generated and dependency directories by default
 
 ## Decision Rules

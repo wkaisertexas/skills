@@ -5,6 +5,7 @@ description = "List top-level symbols across multiple languages using tree-sitte
 readme = "SKILL.md"
 requires-python = ">=3.12"
 dependencies = [
+  "pathspec>=1.0.4",
   "tree-sitter>=0.25.0",
   "tree-sitter-bash>=0.25.0",
   "tree-sitter-c>=0.24.1",
@@ -25,3 +26,8 @@ build-backend = "hatchling.build"
 
 [tool.uv]
 package = true
+
+[dependency-groups]
+dev = [
+    "ty>=0.0.26",
+]

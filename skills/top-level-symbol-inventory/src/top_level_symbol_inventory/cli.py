@@ -7,6 +7,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+import pathspec
 import tree_sitter_bash
 import tree_sitter_c
 import tree_sitter_cpp
@@ -106,6 +107,7 @@ class Symbol:
     name: str
     kind: str
     language: str
+    detail: str | None = None
 
 
 QUERY_PATTERNS: dict[str, list[tuple[str, str]]] = {
@@ -160,6 +162,8 @@ QUERY_PATTERNS: dict[str, list[tuple[str, str]]] = {
     ],
     "c": [
         ("function", "(function_definition declarator: (function_declarator declarator: (identifier) @symbol.name)) @symbol.definition"),
+        ("function", "(declaration declarator: (function_declarator declarator: (identifier) @symbol.name) @symbol.definition)"),
+        ("function", "(declaration declarator: (pointer_declarator declarator: (function_declarator declarator: (identifier) @symbol.name) @symbol.definition))"),
         ("variable", "(init_declarator declarator: (identifier) @symbol.name) @symbol.definition"),
         ("type", "(type_definition declarator: (type_identifier) @symbol.name) @symbol.definition"),
         ("type", "(struct_specifier name: (type_identifier) @symbol.name) @symbol.definition"),
@@ -167,6 +171,8 @@ QUERY_PATTERNS: dict[str, list[tuple[str, str]]] = {
     ],
     "cpp": [
         ("function", "(function_definition declarator: (function_declarator declarator: (identifier) @symbol.name)) @symbol.definition"),
+        ("function", "(declaration declarator: (function_declarator declarator: (identifier) @symbol.name) @symbol.definition)"),
+        ("function", "(declaration declarator: (pointer_declarator declarator: (function_declarator declarator: (identifier) @symbol.name) @symbol.definition))"),
         ("variable", "(init_declarator declarator: (identifier) @symbol.name) @symbol.definition"),
         ("type", "(type_definition declarator: (type_identifier) @symbol.name) @symbol.definition"),
         ("type", "(class_specifier name: (type_identifier) @symbol.name) @symbol.definition"),
@@ -178,6 +184,8 @@ QUERY_PATTERNS: dict[str, list[tuple[str, str]]] = {
 QUERY_CACHE: dict[str, tuple[Query, list[str]]] = {}
 LANGUAGE_CACHE: dict[str, Language] = {}
 PARSER_CACHE: dict[str, Parser] = {}
+GIT_REPO_CACHE: dict[Path, Path | None] = {}
+GITIGNORE_SPEC_CACHE: dict[Path, pathspec.GitIgnoreSpec | None] = {}
 
 
 def parse_args() -> argparse.Namespace:
@@ -269,6 +277,74 @@ def should_skip(path: Path, include_hidden: bool, ignored_dirs: set[str]) -> boo
     return any(part in ignored_dirs for part in path.parts[:-1])
 
 
+def find_git_repo_root(path: Path) -> Path | None:
+    directory = path if path.is_dir() else path.parent
+    directory = directory.resolve()
+    current = directory
+
+    while True:
+        if current in GIT_REPO_CACHE:
+            return GIT_REPO_CACHE[current]
+
+        if (current / ".git").exists():
+            GIT_REPO_CACHE[directory] = current
+            return current
+
+        parent = current.parent
+        if parent == current:
+            GIT_REPO_CACHE[directory] = None
+            return None
+        current = parent
+
+
+def get_gitignore_spec(ignore_file: Path) -> pathspec.GitIgnoreSpec | None:
+    ignore_file = ignore_file.resolve()
+    if ignore_file in GITIGNORE_SPEC_CACHE:
+        return GITIGNORE_SPEC_CACHE[ignore_file]
+
+    if not ignore_file.is_file():
+        GITIGNORE_SPEC_CACHE[ignore_file] = None
+        return None
+
+    lines = ignore_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+    spec = pathspec.GitIgnoreSpec.from_lines(lines)
+    GITIGNORE_SPEC_CACHE[ignore_file] = spec
+    return spec
+
+
+def is_gitignored(path: Path) -> bool:
+    resolved = path.resolve()
+    repo_root = find_git_repo_root(resolved)
+    if repo_root is None:
+        return False
+
+    include: bool | None = None
+
+    info_exclude = repo_root / ".git" / "info" / "exclude"
+    info_spec = get_gitignore_spec(info_exclude)
+    if info_spec is not None:
+        result = info_spec.check_file(resolved.relative_to(repo_root).as_posix())
+        if result.include is not None:
+            include = result.include
+
+    target_dir = resolved.parent
+    directories = [repo_root]
+    current = repo_root
+    for part in target_dir.relative_to(repo_root).parts:
+        current = current / part
+        directories.append(current)
+
+    for current in directories:
+        ignore_file = current / ".gitignore"
+        spec = get_gitignore_spec(ignore_file)
+        if spec is not None:
+            result = spec.check_file(resolved.relative_to(current).as_posix())
+            if result.include is not None:
+                include = result.include
+
+    return include is True
+
+
 def collect_files(patterns: list[str], include_hidden: bool, ignored_dirs: set[str]) -> list[Path]:
     matches: set[Path] = set()
     for raw_pattern in patterns:
@@ -279,6 +355,8 @@ def collect_files(patterns: list[str], include_hidden: bool, ignored_dirs: set[s
                 if not path.is_file():
                     continue
                 if should_skip(path, include_hidden, ignored_dirs):
+                    continue
+                if is_gitignored(path):
                     continue
                 matches.add(path)
     return sorted(matches)
@@ -311,12 +389,19 @@ def detect_language(path: Path) -> str | None:
     return None
 
 
-def is_top_level(node) -> bool:
+def is_top_level_for_language(node, language_name: str) -> bool:
     current = node.parent
     while current is not None:
         node_type = current.type
         if node_type in ROOT_NODE_TYPES:
             return True
+        if language_name in {"c", "cpp"}:
+            if node_type == "namespace_definition":
+                current = current.parent
+                continue
+            if node_type == "declaration_list" and current.parent is not None and current.parent.type == "namespace_definition":
+                current = current.parent
+                continue
         if node_type in BLOCKING_ANCESTOR_TYPES:
             return False
         current = current.parent
@@ -325,6 +410,104 @@ def is_top_level(node) -> bool:
 
 def node_text(source: bytes, node) -> str:
     return source[node.start_byte : node.end_byte].decode("utf-8", "ignore")
+
+
+def compact_text(text: str) -> str:
+    return " ".join(text.replace("\n", " ").split())
+
+
+def clean_detail(detail: str | None) -> str | None:
+    if detail is None:
+        return None
+    normalized = compact_text(detail).strip().rstrip(";")
+    return normalized or None
+
+
+def find_ancestor(node, node_types: set[str]):
+    current = node
+    while current is not None:
+        if current.type in node_types:
+            return current
+        current = current.parent
+    return None
+
+
+def first_child_of_type(node, node_type: str):
+    for child in node.children:
+        if child.type == node_type:
+            return child
+    return None
+
+
+def extract_typescript_detail(kind: str, definition, name_node, source: bytes) -> str | None:
+    if kind == "variable":
+        annotation = first_child_of_type(definition, "type_annotation")
+        if annotation is None:
+            return None
+        return clean_detail(node_text(source, annotation).removeprefix(":"))
+
+    if kind == "function":
+        parameters = first_child_of_type(definition, "formal_parameters")
+        return_annotation = first_child_of_type(definition, "type_annotation")
+        if parameters is None and return_annotation is None:
+            return None
+        detail = node_text(source, parameters) if parameters is not None else "()"
+        if return_annotation is not None:
+            return_type = clean_detail(node_text(source, return_annotation).removeprefix(":"))
+            if return_type:
+                detail = f"{detail}: {return_type}"
+        return clean_detail(detail)
+
+    if kind == "type":
+        if definition.type == "type_alias_declaration":
+            text = node_text(source, definition).rstrip(";")
+            equals_index = text.find("=")
+            if equals_index != -1:
+                return clean_detail(text[equals_index + 1 :])
+        if definition.type == "interface_declaration":
+            return "interface"
+        if definition.type == "class_declaration":
+            return "class"
+
+    return None
+
+
+def extract_c_family_detail(kind: str, definition, name_node, source: bytes) -> str | None:
+    declaration = find_ancestor(definition, {"declaration", "function_definition", "type_definition"})
+
+    if kind == "variable":
+        if declaration is None:
+            return None
+        return clean_detail(source[declaration.start_byte : name_node.start_byte].decode("utf-8", "ignore"))
+
+    if kind == "function":
+        if declaration is None:
+            return None
+        signature = find_ancestor(name_node, {"function_declarator"})
+        prefix = clean_detail(source[declaration.start_byte : name_node.start_byte].decode("utf-8", "ignore")) or ""
+        suffix = ""
+        if signature is not None:
+            suffix = clean_detail(source[name_node.end_byte : signature.end_byte].decode("utf-8", "ignore")) or ""
+        if prefix and suffix:
+            separator = " " if prefix[-1].isalnum() and suffix.startswith("(") else ""
+            return clean_detail(f"{prefix}{separator}{suffix}")
+        return clean_detail(prefix or suffix)
+
+    if kind == "type":
+        if definition.type in {"class_specifier", "struct_specifier", "enum_specifier"}:
+            return definition.type.removesuffix("_specifier")
+        if definition.type == "type_definition":
+            return clean_detail(source[definition.start_byte : name_node.start_byte].decode("utf-8", "ignore"))
+
+    return None
+
+
+def extract_detail(language_name: str, kind: str, definition, name_node, source: bytes) -> str | None:
+    if language_name in {"typescript", "tsx"}:
+        return extract_typescript_detail(kind, definition, name_node, source)
+    if language_name in {"c", "cpp"}:
+        return extract_c_family_detail(kind, definition, name_node, source)
+    return None
 
 
 def iter_symbols(path: Path, requested_kinds: set[str]) -> list[Symbol]:
@@ -361,7 +544,7 @@ def iter_symbols(path: Path, requested_kinds: set[str]) -> list[Symbol]:
         if not definitions or not names:
             continue
         definition = definitions[0]
-        if not is_top_level(definition):
+        if not is_top_level_for_language(definition, language_name):
             continue
         for name_node in names:
             name = node_text(source, name_node).strip()
@@ -372,7 +555,17 @@ def iter_symbols(path: Path, requested_kinds: set[str]) -> list[Symbol]:
             if key in seen:
                 continue
             seen.add(key)
-            found.append(Symbol(path=path, line=line, name=name, kind=kind, language=language_name))
+            detail = extract_detail(language_name, kind, definition, name_node, source)
+            found.append(
+                Symbol(
+                    path=path,
+                    line=line,
+                    name=name,
+                    kind=kind,
+                    language=language_name,
+                    detail=detail,
+                )
+            )
 
     return sorted(found, key=lambda item: (item.line, item.name))
 
@@ -392,7 +585,8 @@ def print_symbols(symbols: list[Symbol], use_color: bool) -> None:
             current_path = symbol.path
             print(colorize(str(symbol.path), BOLD, PURPLE, enabled=use_color))
         line = colorize(str(symbol.line), GREEN, enabled=use_color)
-        print(f"{line}:{symbol.name}")
+        suffix = f" :: {symbol.detail}" if symbol.detail else ""
+        print(f"{line}:{symbol.name}{suffix}")
 
 
 def main() -> int:
